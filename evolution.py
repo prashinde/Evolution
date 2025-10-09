@@ -4,17 +4,19 @@ import matplotlib.pyplot as plt
 def run_gene_sim_realistic(
     N=10000,
     generations=500,
-    sperm_per_male=1_000_000,
-    sperm_viability=0.0005,   # 0.05% viable (more realistic)
-    eggs_per_female=10,
+    # Human-like monthly step: ~200M sperm per ejaculate, with heavy attrition
+    sperm_per_male=200_000_000,
+    sperm_viability=0.005,   # ~0.5% effective viability to reach/penetrate
+    eggs_per_female=1,       # ~1 ovulation per month
     mixed_fractional=0.5,
-    nurture_period=3,         # how many generations females rest after conception
+    nurture_period=10,        # ~9–12 months cooldown
     init_fraction=(0.33, 0.33, 0.34),
-    # Age / mortality options
-    lifespan=6,
-    age_death_threshold=2,    # cohorts older than this (age > threshold) subject to mortality
-    age_death_rate=0.95,      # fraction that die each generation when older than threshold
-    seed=42
+    # Age options (no mortality; cohorts just age and oldest are replaced implicitly by fixed-N births)
+    lifespan=12,
+    seed=42,
+    # Fraction of C encounters with C that result in one acting male and the other female.
+    # 0.5 matches previous approximation; 1.0 means all C×C pairings split roles.
+    c_self_mate_prop=0.5
 ):
     np.random.seed(seed)
 
@@ -38,18 +40,9 @@ def run_gene_sim_realistic(
     cooldown_C = np.zeros(init_counts[2])
 
     history = []
-    deaths = []
 
     for gen in range(generations):
-        # Apply age-based mortality: cohorts older than age_death_threshold lose a fraction
-        # We apply stochastic deaths via binomial sampling for realism.
-        mortality_deaths = np.zeros(3, dtype=int)
-        for age in range(age_death_threshold + 1, lifespan):
-            if counts_by_age[age].sum() > 0 and age_death_rate > 0:
-                # per-type deaths for this age
-                d = np.random.binomial(counts_by_age[age], age_death_rate)
-                mortality_deaths += d
-                counts_by_age[age] = counts_by_age[age] - d
+        # No explicit mortality: all cohorts persist until aged out by the fixed lifespan window.
 
         # Current totals per type (sum across ages)
         nA, nB, nC = counts_by_age.sum(axis=0)
@@ -60,9 +53,11 @@ def run_gene_sim_realistic(
         active_B_frac = 1 - (np.mean(cooldown_B > 0) if len(cooldown_B) else 0)
         active_C_frac = 1 - (np.mean(cooldown_C > 0) if len(cooldown_C) else 0)
 
-        # Mixed acting probabilities
-        prob_C_male = pB + 0.5*pC
-        prob_C_female = pA + 0.5*pC
+        # Mixed acting probabilities with explicit C×C pairing control.
+        # "c_self_mate_prop * pC" represents the share of C that, due to meeting another C,
+        # act in the opposite role (one male, one female). This models C×C only (no self-self).
+        prob_C_male = pB + c_self_mate_prop * pC
+        prob_C_female = pA + c_self_mate_prop * pC
 
         # Gamete supply, only active individuals contribute
         total_eggs = nB * active_B_frac * eggs_B + nC * active_C_frac * prob_C_female * eggs_C
@@ -88,15 +83,8 @@ def run_gene_sim_realistic(
             children = np.where(inherit_from_mom, mothers, fathers)
             child_counts = np.bincount(children, minlength=3)
             probs = child_counts / child_counts.sum()
-            # total counts for next generation (summed over ages) - keep population size N
+            # Keep total population size fixed at N via multinomial sampling
             next_totals = np.random.multinomial(N, probs)
-
-        # Regular deaths due to aging out: those in the oldest age cohort die when we shift
-        dying_oldest = int(counts_by_age[-1, :].sum())
-
-        # Total deaths this generation = aging deaths + mortality deaths
-        total_deaths = dying_oldest + int(mortality_deaths.sum())
-        deaths.append(total_deaths)
 
         # Age the population: shift older ages up, newborns occupy age 0
         counts_by_age[1:] = counts_by_age[:-1]
@@ -116,12 +104,18 @@ def run_gene_sim_realistic(
                 # pad with zeros for newly created individuals
                 return np.concatenate([arr, np.zeros(new_len - len(arr))])
 
-        cooldown_B = dec_and_resize(cooldown_B, int(nB))
-        cooldown_C = dec_and_resize(cooldown_C, int(nC))
+        # Recompute totals after aging for cooldown sizing
+        nA2, nB2, nC2 = counts_by_age.sum(axis=0)
+        cooldown_B = dec_and_resize(cooldown_B, int(nB2))
+        cooldown_C = dec_and_resize(cooldown_C, int(nC2))
 
         # females that conceived go into cooldown (approx half of active females)
-        conceived_B = int(nB * active_B_frac * 0.5)
-        conceived_C = int(nC * active_C_frac * prob_C_female * 0.5)
+        # Assign cooldowns based on realized conceptions, proportional to mother contributions
+        conceived_total = offspring
+        mom_probs = mother_probs if offspring > 0 else np.array([0,1,0])
+        conceived_by_type = (conceived_total * mom_probs).astype(int)
+        conceived_B = int(conceived_by_type[1])
+        conceived_C = int(conceived_by_type[2])
         if len(cooldown_B):
             cooldown_B[:conceived_B] = nurture_period
         if len(cooldown_C):
@@ -132,9 +126,8 @@ def run_gene_sim_realistic(
         history.append(tuple(totals / totals.sum()))
 
     history = np.array(history)
-    deaths = np.array(deaths)
-    # Maintain backward compatibility: return just history by default
-    return (history, deaths)
+    # Return only history; no deaths tracked
+    return history
 
 
 def plot_history(history, figsize=(10, 4)):
@@ -180,4 +173,3 @@ if __name__ == "__main__":
     print(f"A (male):   {res[-1,0]:.3f}")
     print(f"B (female): {res[-1,1]:.3f}")
     print(f"C (mixed):  {res[-1,2]:.3f}")
-
