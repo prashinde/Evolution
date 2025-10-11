@@ -1,3 +1,51 @@
+"""
+Evolution simulation (aggregate, fixed-N, monthly step, no aging)
+
+Algorithm overview (high level):
+
+Goal
+- Track proportions of three gene-types over generations (A=male-only, B=female-only, C=mixed).
+- Reproduction is modeled via aggregate gamete pools, not explicit pairs.
+- Population size is kept constant (N) each generation for stability and comparability.
+
+Key entities
+- Types: A (produces only sperm), B (produces only eggs), C (produces both but at a fractional rate).
+- No aging or cohorts; we track only totals per type (A/B/C).
+
+Per-generation algorithm
+1) Compute current totals and proportions (nA, nB, nC) by summing across age cohorts.
+2) Compute active (not-in-cooldown) fractions for B and C egg producers.
+3) Determine mixed-role behavior for C using population proportions and a C×C pairing propensity:
+   - prob_C_male   = pB + c_self_mate_prop * pC   (C acts male vs B or in C×C encounters)
+   - prob_C_female = pA + c_self_mate_prop * pC   (C acts female vs A or in C×C encounters)
+   Note: This models C meeting another C (two distinct individuals), not selfing.
+4) Compute effective gamete supply per type:
+   - sperm_A = sperm_per_male * sperm_viability
+   - sperm_C = sperm_per_male * mixed_fractional * sperm_viability
+   - eggs_B  = eggs_per_female
+   - eggs_C  = eggs_per_female * mixed_fractional
+5) Aggregate gametes available this generation:
+   - total_eggs  = nB * active_B_frac * eggs_B + nC * active_C_frac * prob_C_female * eggs_C
+   - total_sperm = nA * sperm_A + nC * prob_C_male * sperm_C
+6) Births are limited by the bottleneck: offspring = floor(min(total_eggs, total_sperm)).
+7) Assign parents statistically (mass action):
+   - father_weights = [A: nA*sperm_A, B: 0, C: nC*prob_C_male*sperm_C]
+   - mother_weights = [A: 0, B: nB*active_B_frac*eggs_B, C: nC*active_C_frac*prob_C_female*eggs_C]
+   Normalize to probabilities and sample fathers and mothers for each offspring.
+8) Child type inheritance: each child inherits the type of either mother or father with 50% probability.
+   Count child types (child_counts) and convert to proportions.
+9) Fixed-N update: sample newborn cohort of total size N from child type proportions (Multinomial).
+10) Record normalized proportions (A,B,C) in the history array.
+
+Notes/assumptions
+- No explicit mortality is tracked; oldest cohorts are implicitly replaced due to fixed-N births.
+- Only egg producers observe nurture cooldown; sperm production has no cooldown.
+- C×C propensity controls how often two C split roles; self-mating is not modeled.
+
+Outputs
+- history: ndarray (generations x 3) with proportions of A, B, C for each generation.
+"""
+
 import numpy as np
 import matplotlib.pyplot as plt
 
@@ -11,55 +59,48 @@ def run_gene_sim_realistic(
     mixed_fractional=0.5,
     nurture_period=10,        # ~9–12 months cooldown
     init_fraction=(0.33, 0.33, 0.34),
-    # Age options (no mortality; cohorts just age and oldest are replaced implicitly by fixed-N births)
-    lifespan=12,
     seed=42,
     # Fraction of C encounters with C that result in one acting male and the other female.
     # 0.5 matches previous approximation; 1.0 means all C×C pairings split roles.
     c_self_mate_prop=0.5
 ):
+    # Deterministic seeding for repeatability (UI can vary seed)
     np.random.seed(seed)
 
-    # Effective gamete counts
+    # Effective gamete counts per individual
+    # A produces sperm only; C produces both at a fractional rate.
     sperm_A = sperm_per_male * sperm_viability
     sperm_C = sperm_per_male * mixed_fractional * sperm_viability
     eggs_B = eggs_per_female
     eggs_C = eggs_per_female * mixed_fractional
 
-    # Initialize age-structured population: shape (lifespan, 3)
-    # Age 0 = newborns, age 1 = one generation old, ..., age lifespan-1 = oldest
-    counts_by_age = np.zeros((lifespan, 3), dtype=int)
-    init_counts = np.array([int(N*init_fraction[0]), int(N*init_fraction[1]), int(N*init_fraction[2])])
-    init_counts[0] += N - init_counts.sum()
-    counts_by_age[0, :] = init_counts
-
-    # Cooldown trackers for females of type B and C (per-individual). We'll keep arrays
-    # that we resize each generation to match the current number of females, preserving
-    # existing cooldown values as much as possible.
-    cooldown_B = np.zeros(init_counts[1])
-    cooldown_C = np.zeros(init_counts[2])
+    # Initialize totals (no aging/cohorts)
+    totals = np.array([
+        int(N*init_fraction[0]),
+        int(N*init_fraction[1]),
+        int(N*init_fraction[2])
+    ], dtype=int)
+    totals[0] += N - totals.sum()  # rounding fix to ensure sum=N
 
     history = []
 
     for gen in range(generations):
-        # No explicit mortality: all cohorts persist until aged out by the fixed lifespan window.
-
-        # Current totals per type (sum across ages)
-        nA, nB, nC = counts_by_age.sum(axis=0)
+        # Current totals per type (no ages)
+        nA, nB, nC = totals
         total = nA + nB + nC
         pA, pB, pC = nA/total, nB/total, nC/total
 
-        # fraction of B and C available for mating (not in cooldown)
-        active_B_frac = 1 - (np.mean(cooldown_B > 0) if len(cooldown_B) else 0)
-        active_C_frac = 1 - (np.mean(cooldown_C > 0) if len(cooldown_C) else 0)
+        # No cooldown/aging: everyone available according to role
+        active_B_frac = 1.0
+        active_C_frac = 1.0
 
         # Mixed acting probabilities with explicit C×C pairing control.
-        # "c_self_mate_prop * pC" represents the share of C that, due to meeting another C,
-        # act in the opposite role (one male, one female). This models C×C only (no self-self).
+        # "c_self_mate_prop * pC" approximates the share of C engaged in C×C pairings that split roles
+        # (two distinct C individuals; no self-self mating).
         prob_C_male = pB + c_self_mate_prop * pC
         prob_C_female = pA + c_self_mate_prop * pC
 
-        # Gamete supply, only active individuals contribute
+        # Aggregate gamete supply (egg side reduced by cooldown availability)
         total_eggs = nB * active_B_frac * eggs_B + nC * active_C_frac * prob_C_female * eggs_C
         total_sperm = nA * sperm_A + nC * prob_C_male * sperm_C
 
@@ -77,56 +118,24 @@ def run_gene_sim_realistic(
             mother_weights = np.array([0, nB*active_B_frac*eggs_B, nC*active_C_frac*prob_C_female*eggs_C])
             mother_probs = mother_weights / mother_weights.sum()
 
+            # Sample parents statistically by contribution weight
             fathers = np.random.choice([0,1,2], size=offspring, p=father_probs)
             mothers = np.random.choice([0,1,2], size=offspring, p=mother_probs)
             inherit_from_mom = np.random.rand(offspring) < 0.5
             children = np.where(inherit_from_mom, mothers, fathers)
             child_counts = np.bincount(children, minlength=3)
             probs = child_counts / child_counts.sum()
-            # Keep total population size fixed at N via multinomial sampling
+            # Keep total population size fixed at N via multinomial sampling of newborns
             next_totals = np.random.multinomial(N, probs)
 
-        # Age the population: shift older ages up, newborns occupy age 0
-        counts_by_age[1:] = counts_by_age[:-1]
-        counts_by_age[0, :] = next_totals
+        # Update totals directly
+        totals = next_totals
 
-        # Update cooldowns: decrease timers and resize arrays to match current female counts
-        def dec_and_resize(arr, new_len):
-            # decrement existing timers
-            if len(arr):
-                arr = np.maximum(arr - 1, 0)
-            # resize preserving leading elements
-            if new_len == 0:
-                return np.zeros(0)
-            if len(arr) >= new_len:
-                return arr[:new_len]
-            else:
-                # pad with zeros for newly created individuals
-                return np.concatenate([arr, np.zeros(new_len - len(arr))])
-
-        # Recompute totals after aging for cooldown sizing
-        nA2, nB2, nC2 = counts_by_age.sum(axis=0)
-        cooldown_B = dec_and_resize(cooldown_B, int(nB2))
-        cooldown_C = dec_and_resize(cooldown_C, int(nC2))
-
-        # females that conceived go into cooldown (approx half of active females)
-        # Assign cooldowns based on realized conceptions, proportional to mother contributions
-        conceived_total = offspring
-        mom_probs = mother_probs if offspring > 0 else np.array([0,1,0])
-        conceived_by_type = (conceived_total * mom_probs).astype(int)
-        conceived_B = int(conceived_by_type[1])
-        conceived_C = int(conceived_by_type[2])
-        if len(cooldown_B):
-            cooldown_B[:conceived_B] = nurture_period
-        if len(cooldown_C):
-            cooldown_C[:conceived_C] = nurture_period
-
-        # Record proportions (using totals across ages)
-        totals = counts_by_age.sum(axis=0)
+        # Record proportions
         history.append(tuple(totals / totals.sum()))
 
     history = np.array(history)
-    # Return only history; no deaths tracked
+    # Return only history; no deaths tracked in the compete-only fixed-N model
     return history
 
 

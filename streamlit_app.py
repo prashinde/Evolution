@@ -18,7 +18,6 @@ with st.sidebar:
     mixed_fractional = st.slider("Mixed fractional (C mixing) ", min_value=0.0, max_value=1.0, value=0.5, step=0.01, format="%.2f")
     nurture_period = st.slider("Nurture (cooldown) period (months)", min_value=0, max_value=24, value=10, step=1)
     c_self_mate_prop = st.slider("C×C pairing propensity", min_value=0.0, max_value=1.0, value=0.5, step=0.05, format="%.2f")
-    lifespan = st.slider("Lifespan (cohorts/months window)", min_value=1, max_value=60, value=12, step=1)
     seed = st.slider("Random seed", min_value=0, max_value=99999, value=42, step=1)
 
     st.markdown("---")
@@ -50,7 +49,6 @@ params = dict(
     mixed_fractional=float(mixed_fractional),
     nurture_period=int(nurture_period),
     init_fraction=tuple(init.tolist()),
-    lifespan=int(lifespan),
     seed=int(seed)
 )
 params["c_self_mate_prop"] = float(c_self_mate_prop)
