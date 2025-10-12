@@ -19,11 +19,11 @@ Per-generation algorithm
    - prob_C_male   = pB + c_self_mate_prop * pC   (C acts male vs B or in C×C encounters)
    - prob_C_female = pA + c_self_mate_prop * pC   (C acts female vs A or in C×C encounters)
    Note: This models C meeting another C (two distinct individuals), not selfing.
-4) Compute effective gamete supply per type:
+4) Compute effective gamete supply per type (using the current mixed_fractional_t based on decay settings):
    - sperm_A = sperm_per_male * sperm_viability
-   - sperm_C = sperm_per_male * mixed_fractional * sperm_viability
+   - sperm_C = sperm_per_male * mixed_fractional_t * sperm_viability
    - eggs_B  = eggs_per_female
-   - eggs_C  = eggs_per_female * mixed_fractional
+   - eggs_C  = eggs_per_female * mixed_fractional_t
 5) Aggregate gametes available this generation:
    - total_eggs  = nB * active_B_frac * eggs_B + nC * active_C_frac * prob_C_female * eggs_C
    - total_sperm = nA * sperm_A + nC * prob_C_male * sperm_C
@@ -56,7 +56,10 @@ def run_gene_sim_realistic(
     sperm_per_male=200_000_000,
     sperm_viability=0.005,   # ~0.5% effective viability to reach/penetrate
     eggs_per_female=1,       # ~1 ovulation per month
-    mixed_fractional=0.5,
+    mixed_fractional=0.99,
+    mixed_fractional_decay_interval=None,
+    mixed_fractional_decay_amount=0.0,
+    mixed_fractional_min=0.0,
     nurture_period=10,        # ~9–12 months cooldown
     init_fraction=(0.33, 0.33, 0.34),
     seed=42,
@@ -67,12 +70,25 @@ def run_gene_sim_realistic(
     # Deterministic seeding for repeatability (UI can vary seed)
     np.random.seed(seed)
 
-    # Effective gamete counts per individual
+    # Effective gamete counts per individual (C depends on per-generation decay).
     # A produces sperm only; C produces both at a fractional rate.
     sperm_A = sperm_per_male * sperm_viability
-    sperm_C = sperm_per_male * mixed_fractional * sperm_viability
     eggs_B = eggs_per_female
-    eggs_C = eggs_per_female * mixed_fractional
+
+    base_mixed_fractional = float(mixed_fractional)
+    decay_interval = (
+        int(mixed_fractional_decay_interval)
+        if mixed_fractional_decay_interval and mixed_fractional_decay_interval > 0
+        else None
+    )
+    decay_amount = float(mixed_fractional_decay_amount)
+    mixed_floor = max(0.0, float(mixed_fractional_min))
+
+    def current_mixed_fractional(generation: int) -> float:
+        if decay_interval is None or decay_amount <= 0:
+            return base_mixed_fractional
+        steps = generation // decay_interval
+        return max(base_mixed_fractional - steps * decay_amount, mixed_floor)
 
     # Initialize totals (no aging/cohorts)
     totals = np.array([
@@ -99,6 +115,10 @@ def run_gene_sim_realistic(
         # (two distinct C individuals; no self-self mating).
         prob_C_male = pB + c_self_mate_prop * pC
         prob_C_female = pA + c_self_mate_prop * pC
+
+        mixed_frac_now = current_mixed_fractional(gen)
+        sperm_C = sperm_per_male * mixed_frac_now * sperm_viability
+        eggs_C = eggs_per_female * mixed_frac_now
 
         # Aggregate gamete supply (egg side reduced by cooldown availability)
         total_eggs = nB * active_B_frac * eggs_B + nC * active_C_frac * prob_C_female * eggs_C
