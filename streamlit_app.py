@@ -1,6 +1,7 @@
 import streamlit as st
 import numpy as np
-from evolution import run_gene_sim_realistic, plot_history
+import plotly.graph_objects as go
+from evolution import run_gene_sim_realistic
 
 st.set_page_config(page_title="Evolution Simulator", layout="wide")
 
@@ -178,6 +179,94 @@ st.sidebar.write(params)
 def cached_run(params):
     return run_gene_sim_realistic(**params)
 
+def build_plotly_animation(history: np.ndarray) -> go.Figure:
+    """Return an animated Plotly figure showing type proportions over time."""
+    if history.size == 0:
+        return go.Figure()
+
+    generations = np.arange(history.shape[0])
+    type_labels = [
+        ("Type A (male)", "#636EFA"),
+        ("Type B (female)", "#EF553B"),
+        ("Type C (mixed)", "#00CC96"),
+    ]
+
+    # Initial traces (first frame) keep legends visible.
+    initial_traces = [
+        go.Scatter(
+            x=generations[:1],
+            y=history[:1, idx],
+            mode="lines",
+            name=label,
+            line=dict(width=3, color=color),
+        )
+        for idx, (label, color) in enumerate(type_labels)
+    ]
+    fig = go.Figure(data=initial_traces)
+
+    frames = []
+    for gen in range(history.shape[0]):
+        frame_data = [
+            go.Scatter(
+                x=generations[: gen + 1],
+                y=history[: gen + 1, idx],
+                mode="lines",
+                name=label,
+                line=dict(width=3, color=color),
+                showlegend=False,
+            )
+            for idx, (label, color) in enumerate(type_labels)
+        ]
+        frames.append(go.Frame(data=frame_data, name=str(gen)))
+
+    slider_steps = [
+        {
+            "method": "animate",
+            "args": [[str(gen)], {"mode": "immediate", "frame": {"duration": 0, "redraw": True}, "transition": {"duration": 0}}],
+            "label": str(gen),
+        }
+        for gen in range(history.shape[0])
+    ]
+
+    fig.frames = frames
+    max_generation = int(generations[-1]) if generations.size else 0
+    x_range = [0, max(1, max_generation)]
+    fig.update_layout(
+        title="Gene-type evolution (animated)",
+        xaxis=dict(title="Generation", range=x_range, fixedrange=False),
+        yaxis=dict(title="Proportion in population", range=[0, 1], fixedrange=True),
+        legend=dict(orientation="h", yanchor="bottom", y=-0.2, xanchor="center", x=0.5),
+        updatemenus=[
+            {
+                "type": "buttons",
+                "showactive": False,
+                "buttons": [
+                    {
+                        "label": "Play",
+                        "method": "animate",
+                        "args": [None, {"frame": {"duration": 100, "redraw": True}, "fromcurrent": True, "transition": {"duration": 0}}],
+                    },
+                    {
+                        "label": "Pause",
+                        "method": "animate",
+                        "args": [[None], {"frame": {"duration": 0, "redraw": False}, "mode": "immediate"}],
+                    },
+                ],
+            }
+        ],
+        sliders=[
+            {
+                "active": 0,
+                "steps": slider_steps,
+                "transition": {"duration": 0},
+                "x": 0.1,
+                "len": 0.8,
+                "currentvalue": {"prefix": "Generation: "},
+            }
+        ],
+    )
+    return fig
+
 if run_button:
     with st.spinner("Running simulation..."):
         try:
@@ -186,9 +275,9 @@ if run_button:
             st.error(f"Simulation failed: {e}")
             raise
 
-    # Plot using the module helper (returns a Figure)
-    fig = plot_history(res, figsize=(10, 4))
-    st.pyplot(fig)
+    # Animated Plotly chart
+    fig = build_plotly_animation(res)
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
     st.subheader("Final proportions")
     st.write({"A (male)": float(res[-1,0]), "B (female)": float(res[-1,1]), "C (mixed)": float(res[-1,2])})
